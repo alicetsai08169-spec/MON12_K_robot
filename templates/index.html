@@ -1,0 +1,172 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>機器人大亂鬥</title>
+<style>
+:root{--bg:#10161f;--panel:#1a2331;--line:#2d3b50;--text:#e8eef6;--mute:#8fa1b8;--hot:#ff6b35;--cool:#2ec4b6}
+*{box-sizing:border-box}
+html,body{margin:0;height:100%;background:var(--bg);color:var(--text);font-family:"Noto Sans TC","PingFang TC","Microsoft JhengHei",system-ui,sans-serif;overflow:hidden}
+canvas{display:block;position:fixed;inset:0;touch-action:none}
+.panel{position:fixed;background:rgba(26,35,49,.92);border:1px solid var(--line);border-radius:10px;padding:12px 14px}
+#players{top:12px;left:12px;width:230px}
+#logbox{top:12px;right:12px;width:270px;max-height:42vh;overflow:auto;font-size:13px;line-height:1.6;color:var(--mute)}
+#logbox div:last-child{color:var(--text)}
+#action{bottom:14px;left:50%;transform:translateX(-50%);min-width:min(92vw,360px);text-align:center}
+.pl{display:flex;align-items:center;gap:8px;padding:5px 0;font-size:14px}
+.pl.on{color:#fff;font-weight:700}
+.dot{width:12px;height:12px;border-radius:3px;flex:none}
+.pl small{margin-left:auto;color:var(--mute);font-weight:400}
+h1{margin:0 0 6px;font-size:22px}
+button{font:inherit;background:var(--hot);color:#1a0d06;border:0;border-radius:8px;padding:10px 18px;font-weight:700;cursor:pointer;margin:4px}
+button:hover{filter:brightness(1.1)}button:focus-visible,input:focus-visible{outline:2px solid var(--cool);outline-offset:2px}
+button.alt{background:var(--cool);color:#04201d}
+input{font:inherit;background:#0e141d;color:var(--text);border:1px solid var(--line);border-radius:8px;padding:9px 10px;width:100%;margin:4px 0}
+#setup{inset:0;margin:auto;width:min(92vw,380px);height:fit-content}
+#dice{font-size:44px;letter-spacing:6px;line-height:1.1}
+.shake{animation:sh .5s}@keyframes sh{20%{transform:rotate(-12deg)}50%{transform:rotate(14deg)}80%{transform:rotate(-6deg)}}
+@media(max-width:700px){#players{width:170px;font-size:12px}#logbox{display:none}}
+@media(prefers-reduced-motion:reduce){.shake{animation:none}}
+</style>
+</head>
+<body>
+<div id="setup" class="panel">
+  <h1>機器人大亂鬥</h1>
+  <p style="color:var(--mute);margin:0 0 8px;font-size:14px">3～4人輪流擲兩顆骰子，最先抵達第50格的玩家獲勝；8回合內無人抵達則比距離。</p>
+  <div id="names"></div>
+  <button class="alt" id="addp">加入第4位玩家</button>
+  <button id="start">開始遊戲</button>
+</div>
+<div id="players" class="panel" hidden></div>
+<div id="logbox" class="panel" hidden></div>
+<div id="action" class="panel" hidden></div>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+<script>
+const COLORS=[0xff6b35,0x2ec4b6,0xffd166,0xc77dff], FACE="⚀⚁⚂⚃⚄⚅";
+const $=id=>document.getElementById(id);
+let G=null, robots={}, nameCount=3;
+
+// ---------- 設定畫面 ----------
+function drawNames(){
+  const old=[...document.querySelectorAll("#names input")].map(i=>i.value);
+  $("names").innerHTML="";
+  for(let i=0;i<nameCount;i++){
+    const el=document.createElement("input");
+    el.placeholder=`第${i+1}位玩家名稱`; el.value=old[i]||""; el.maxLength=12;
+    $("names").appendChild(el);
+  }
+  $("addp").hidden=nameCount>=4;
+}
+$("addp").onclick=()=>{nameCount=4;drawNames()};
+$("start").onclick=async()=>{
+  const names=[...document.querySelectorAll("#names input")].map((i,k)=>i.value.trim()||`玩家${k+1}`);
+  const r=await post("/api/new",{names});
+  $("setup").hidden=true;
+  ["players","logbox","action"].forEach(i=>$(i).hidden=false);
+  buildRobots(r.players); update(r);
+};
+drawNames();
+
+async function post(url,body){
+  const r=await fetch(url,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({id:G&&G.id,...body})});
+  const d=await r.json();
+  if(d.error){alert(d.error);throw d.error}
+  return d;
+}
+
+// ---------- 3D 場景 ----------
+const renderer=new THREE.WebGLRenderer({antialias:true});
+renderer.setPixelRatio(Math.min(devicePixelRatio,2));
+document.body.prepend(renderer.domElement);
+const scene=new THREE.Scene(); scene.background=new THREE.Color(0x10161f); scene.fog=new THREE.Fog(0x10161f,30,60);
+const cam=new THREE.PerspectiveCamera(50,1,.1,100);
+scene.add(new THREE.HemisphereLight(0xcfe3ff,0x1a2331,.9));
+const sun=new THREE.DirectionalLight(0xffffff,.8); sun.position.set(8,18,6); scene.add(sun);
+
+const TILE=2,COLS=10;
+function tilePos(i){const r=Math.floor(i/COLS),c=r%2?COLS-1-i%COLS:i%COLS;return new THREE.Vector3((c-4.5)*TILE,0,(r-2.5)*TILE*1.5)}
+function label(text,color){
+  const c=document.createElement("canvas");c.width=c.height=128;const x=c.getContext("2d");
+  x.fillStyle=color;x.font="bold 80px sans-serif";x.textAlign="center";x.textBaseline="middle";x.fillText(text,64,68);
+  const s=new THREE.Sprite(new THREE.SpriteMaterial({map:new THREE.CanvasTexture(c),transparent:true}));
+  s.scale.set(1.4,1.4,1);return s;
+}
+function buildBoard(events,finish){
+  for(let i=0;i<=finish;i++){
+    const ev=events.includes(i),end=i===finish,start=i===0;
+    const m=new THREE.Mesh(new THREE.BoxGeometry(1.8,.3,1.8),
+      new THREE.MeshLambertMaterial({color:end?0xffd166:ev?0xff6b35:start?0x2ec4b6:(i%2?0x2d3b50:0x364760)}));
+    m.position.copy(tilePos(i));scene.add(m);
+    if(ev||end||start||i%10===0){const l=label(end?"終":start?"起":String(i),ev?"#fff":"#c9d6e6");l.position.copy(tilePos(i)).add(new THREE.Vector3(0,.9,0));l.scale.set(.9,.9,1);scene.add(l)}
+  }
+}
+function makeRobot(color){
+  const g=new THREE.Group(),mat=new THREE.MeshLambertMaterial({color});
+  const body=new THREE.Mesh(new THREE.BoxGeometry(.7,.7,.5),mat);body.position.y=.55;
+  const head=new THREE.Mesh(new THREE.BoxGeometry(.5,.4,.45),new THREE.MeshLambertMaterial({color:0xdfe8f2}));head.position.y=1.15;
+  const eye=new THREE.Mesh(new THREE.BoxGeometry(.36,.1,.05),new THREE.MeshBasicMaterial({color:0x111111}));eye.position.set(0,1.18,.23);
+  const ant=new THREE.Mesh(new THREE.CylinderGeometry(.03,.03,.3),mat);ant.position.y=1.5;
+  const tip=new THREE.Mesh(new THREE.SphereGeometry(.07),mat);tip.position.y=1.67;
+  g.add(body,head,eye,ant,tip);return g;
+}
+let boardBuilt=false;
+function buildRobots(players){
+  Object.values(robots).forEach(r=>scene.remove(r.mesh));robots={};
+  players.forEach((p,i)=>{
+    const mesh=makeRobot(COLORS[i]);scene.add(mesh);
+    robots[p.name]={mesh,idx:i,target:new THREE.Vector3(),hop:0};
+    mesh.position.copy(slot(0,i));robots[p.name].target.copy(mesh.position);
+  });
+}
+function slot(pos,i){return tilePos(pos).add(new THREE.Vector3((i%2?.4:-.4),.15,(i<2?-.35:.35)))}
+
+// 滑鼠/手指拖曳旋轉鏡頭
+let theta=0,phi=.95,radius=24,drag=null;
+renderer.domElement.addEventListener("pointerdown",e=>drag=[e.clientX,e.clientY]);
+addEventListener("pointerup",()=>drag=null);
+addEventListener("pointermove",e=>{if(!drag)return;theta-=(e.clientX-drag[0])*.005;phi=Math.min(1.35,Math.max(.4,phi+(e.clientY-drag[1])*.005));drag=[e.clientX,e.clientY]});
+renderer.domElement.addEventListener("wheel",e=>{radius=Math.min(40,Math.max(12,radius+e.deltaY*.02))});
+function resize(){renderer.setSize(innerWidth,innerHeight);cam.aspect=innerWidth/innerHeight;cam.updateProjectionMatrix()}
+addEventListener("resize",resize);resize();
+
+function loop(){
+  requestAnimationFrame(loop);
+  for(const r of Object.values(robots)){
+    const d=r.mesh.position.distanceTo(r.target);
+    r.mesh.position.lerp(r.target,.08);
+    r.mesh.position.y=r.target.y+Math.min(.5,d*.25);
+    if(d>.1)r.mesh.rotation.y=Math.atan2(r.target.x-r.mesh.position.x,r.target.z-r.mesh.position.z);
+  }
+  cam.position.set(radius*Math.sin(phi)*Math.sin(theta),radius*Math.cos(phi),radius*Math.sin(phi)*Math.cos(theta));
+  cam.lookAt(0,0,0);renderer.render(scene,cam);
+}
+loop();
+
+// ---------- 畫面更新 ----------
+function update(s){
+  G=s;
+  if(!boardBuilt){buildBoard(s.events,s.finish);boardBuilt=true}
+  s.players.forEach(p=>{const r=robots[p.name];if(r)r.target.copy(slot(p.position,r.idx))});
+  const cur=s.players[s.turn];
+  $("players").innerHTML=`<b>第 ${Math.min(s.round,s.max_rounds)} / ${s.max_rounds} 回合</b>`+
+    s.players.map((p,i)=>`<div class="pl ${s.phase!=="over"&&p===cur?"on":""}"><span class="dot" style="background:#${COLORS[i].toString(16).padStart(6,0)}"></span>${esc(p.name)}<small>${p.position}/${s.finish}${p.skip?` ⏸${p.skip}`:""}</small></div>`).join("");
+  const lb=$("logbox");lb.innerHTML=s.log.map(l=>`<div>${esc(l)}</div>`).join("");lb.scrollTop=lb.scrollHeight;
+  const a=$("action");let h="";
+  if(s.last){const [x,y]=s.last.dice;h+=`<div id="dice" class="shake">${FACE[x-1]} ${FACE[y-1]}</div>`}
+  if(s.phase==="roll")h+=`<div style="margin:6px 0">輪到 <b>${esc(cur.name)}</b></div><button id="roll">擲兩顆骰子</button>`;
+  else if(s.phase==="question")h+=`<div style="margin:6px 0"><b>${esc(cur.name)}</b>：${esc(s.question)}</div><input id="ans" placeholder="輸入答案" autocomplete="off"><button id="send">送出答案</button>`;
+  else if(s.phase==="choice")h+=`<div style="margin:6px 0"><b>${esc(cur.name)}</b> 更新機器人，請選擇</div><button data-c="1">暫停1回合</button><button class="alt" data-c="2">後退4格</button>`;
+  else h+=`<h1 style="margin:8px 0">🏆 ${esc(s.winner)} 獲勝！</h1>`+
+    [...s.players].sort((p,q)=>q.position-p.position).map((p,i)=>`<div>第${i+1}名　${esc(p.name)}　第${p.position}格</div>`).join("")+
+    `<button id="again">再玩一次</button>`;
+  a.innerHTML=h;
+  if($("roll"))$("roll").onclick=async e=>{e.target.disabled=true;update(await post("/api/roll",{}))};
+  if($("send")){const go=async()=>update(await post("/api/answer",{answer:$("ans").value}));$("send").onclick=go;$("ans").onkeydown=e=>e.key==="Enter"&&go();$("ans").focus()}
+  a.querySelectorAll("[data-c]").forEach(b=>b.onclick=async()=>update(await post("/api/choice",{choice:b.dataset.c})));
+  if($("again"))$("again").onclick=()=>location.reload();
+}
+function esc(t){return String(t).replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]))}
+</script>
+</body>
+</html>
