@@ -25,7 +25,7 @@ button.alt{background:var(--cool);color:#04201d}
 input{font:inherit;background:#0e141d;color:var(--text);border:1px solid var(--line);border-radius:8px;padding:9px 10px;width:100%;margin:4px 0}
 #setup{inset:0;margin:auto;width:min(92vw,380px);height:fit-content}
 #dice{font-size:44px;letter-spacing:6px;line-height:1.1}
-.shake{animation:sh .5s}@keyframes sh{20%{transform:rotate(-12deg)}50%{transform:rotate(14deg)}80%{transform:rotate(-6deg)}}
+.shake{animation:sh .5s}.rolling{animation:sh .25s infinite}@keyframes sh{20%{transform:rotate(-12deg)}50%{transform:rotate(14deg)}80%{transform:rotate(-6deg)}}
 @media(max-width:700px){#players{width:170px;font-size:12px}#logbox{display:none}}
 @media(prefers-reduced-motion:reduce){.shake{animation:none}}
 </style>
@@ -161,7 +161,17 @@ function update(s){
     [...s.players].sort((p,q)=>q.position-p.position).map((p,i)=>`<div>第${i+1}名　${esc(p.name)}　第${p.position}格</div>`).join("")+
     `<button id="again">再玩一次</button>`;
   a.innerHTML=h;
-  if($("roll"))$("roll").onclick=async e=>{e.target.disabled=true;update(await post("/api/roll",{}))};
+  if($("roll"))$("roll").onclick=async()=>{
+    // 先播放骰子轉動動畫，結束後才更新位置讓機器人移動
+    a.innerHTML=`<div id="dice" class="rolling">⚀ ⚀</div><div style="margin:6px 0">擲骰中…</div>`;
+    const face=()=>FACE[Math.floor(Math.random()*6)];
+    const timer=setInterval(()=>{$("dice").textContent=face()+" "+face()},90);
+    const wait=new Promise(r=>setTimeout(r,1200));
+    try{
+      const [res]=await Promise.all([post("/api/roll",{}),wait]);
+      clearInterval(timer);update(res);
+    }catch(e){clearInterval(timer);update(G)}
+  };
   if($("send")){const go=async()=>update(await post("/api/answer",{answer:$("ans").value}));$("send").onclick=go;$("ans").onkeydown=e=>e.key==="Enter"&&go();$("ans").focus()}
   a.querySelectorAll("[data-c]").forEach(b=>b.onclick=async()=>update(await post("/api/choice",{choice:b.dataset.c})));
   if($("again"))$("again").onclick=()=>location.reload();
